@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -74,13 +75,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
-import com.metrolist.innertubex.pages.SongItem
+import com.example.ytmusicbase.modules.Track
 
 private val SUGGESTIONS = listOf("Top hits", "Lo-fi beats", "Chill", "Workout", "Jazz", "Acoustic")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(viewModel: MainViewModel = viewModel()) {
+fun MainScreen(onOpenModules: () -> Unit, viewModel: MainViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
@@ -106,12 +107,20 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
                 .padding(padding)
                 .imePadding(),
         ) {
-            Text(
-                text = "Search",
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp),
-            )
+            Row(
+                modifier = Modifier.padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Search",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onOpenModules) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Modules")
+                }
+            }
             SearchField(
                 query = state.query,
                 onQueryChange = viewModel::onQueryChange,
@@ -129,6 +138,15 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
                 )
             } else {
                 Spacer(Modifier.height(12.dp))
+            }
+
+            if (state.warnings.isNotEmpty() && state.results.isNotEmpty()) {
+                Text(
+                    state.warnings.joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
@@ -243,7 +261,7 @@ private fun Suggestions(onPick: (String) -> Unit) {
         }
         EmptyState(
             title = "Find your next song",
-            subtitle = "Search YouTube Music, then tap a song to start playing",
+            subtitle = "Search your music sources, then tap a song to start playing",
             modifier = Modifier.padding(top = 48.dp),
         )
     }
@@ -298,14 +316,14 @@ private fun ErrorCard(message: String, onRetry: () -> Unit) {
 
 @Composable
 private fun ResultsList(
-    results: List<SongItem>,
+    results: List<Track>,
     playingId: String?,
     isPlaying: Boolean,
-    onClick: (SongItem) -> Unit,
+    onClick: (Track) -> Unit,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(results, key = { it.id }) { song ->
-            val current = song.id == playingId
+        items(results, key = { it.key }) { song ->
+            val current = song.key == playingId
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -314,7 +332,7 @@ private fun ResultsList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Artwork(
-                    url = song.thumbnail,
+                    url = song.artworkUrl,
                     modifier = Modifier.size(56.dp),
                     corner = 10.dp,
                 )
@@ -329,7 +347,7 @@ private fun ResultsList(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        song.artists.joinToString(", ") { it.name },
+                        trackSubtitle(song),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -344,9 +362,9 @@ private fun ResultsList(
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 } else {
-                    song.durationSeconds?.let {
+                    song.durationMs.takeIf { it > 0 }?.let {
                         Text(
-                            formatTime(it * 1000L),
+                            formatTime(it),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -504,6 +522,7 @@ private fun PlayerSheet(
             )
         }
 
+        SourceLine(now)
         Spacer(Modifier.height(8.dp))
         SeekBar(state = state, onSeek = onSeek)
         Spacer(Modifier.height(8.dp))
@@ -624,6 +643,32 @@ private fun Artwork(url: String?, modifier: Modifier, corner: Dp) {
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+            )
+        }
+    }
+}
+
+private fun trackSubtitle(t: Track): String =
+    listOfNotNull(
+        t.artist.ifBlank { null },
+        listOfNotNull(t.sourceName, t.formatHint).joinToString(" "),
+    ).joinToString(" - ")
+
+/** Source name plus the format ExoPlayer actually selected; shows a fallback notice when one happened. */
+@Composable
+private fun SourceLine(now: NowPlaying) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            listOfNotNull(now.sourceLabel.ifBlank { null }, now.quality).joinToString(" - "),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        if (now.notice != null) {
+            Text(
+                now.notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

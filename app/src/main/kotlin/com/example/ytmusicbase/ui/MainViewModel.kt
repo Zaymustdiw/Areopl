@@ -17,7 +17,8 @@ import com.example.ytmusicbase.MusicApp
 import com.example.ytmusicbase.data.safeMessage
 import com.example.ytmusicbase.data.scrubUrls
 import com.example.ytmusicbase.playback.PlaybackService
-import com.metrolist.innertubex.pages.SongItem
+import com.example.ytmusicbase.modules.Track
+import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -33,6 +34,9 @@ data class NowPlaying(
     val title: String,
     val artist: String,
     val artworkUrl: String?,
+    val sourceLabel: String = "",
+    val quality: String? = null,
+    val notice: String? = null,
 )
 
 data class UiState(
@@ -40,7 +44,8 @@ data class UiState(
     val searching: Boolean = false,
     val hasSearched: Boolean = false,
     val searchError: String? = null,
-    val results: List<SongItem> = emptyList(),
+    val results: List<Track> = emptyList(),
+    val warnings: List<String> = emptyList(),
 
     val nowPlaying: NowPlaying? = null,
     val isPlaying: Boolean = false,
@@ -66,7 +71,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var controller: MediaController? = null
-    private var pendingPlay: Pair<SongItem, List<SongItem>>? = null
+    private var pendingPlay: Pair<Track, List<Track>>? = null
     private var queueDurations: Map<String, Long> = emptyMap()
     private var searchJob: Job? = null
 
@@ -111,6 +116,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ContextCompat.getMainExecutor(application),
         )
 
+        // Re-publish now-playing when a fallback notice appears or clears.
+        viewModelScope.launch {
+            container.registry.notices.collect { refreshFromPlayer() }
+        }
+
         // Position ticks only matter while audio is actually playing.
         viewModelScope.launch {
             while (isActive) {
@@ -135,14 +145,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob = viewModelScope.launch {
             _state.update { it.copy(searching = true, searchError = null) }
             try {
-                val songs = container.searchSongs(query)
-                _state.update { it.copy(results = songs, searching = false, hasSearched = true) }
+                val outcome = container.registry.search(query)
+                _state.update {
+                    it.copy(
+                        results = outcome.tracks,
+                        warnings = outcome.warnings,
+                        searching = false,
+                        hasSearched = true,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
                         results = emptyList(),
+                        warnings = emptyList(),
                         searching = false,
                         hasSearched = true,
                         searchError = "Search failed - ${e.safeMessage()}",
@@ -153,36 +171,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearQuery() = _state.update {
-        it.copy(query = "", results = emptyList(), hasSearched = false, searchError = null)
+        it.copy(query = "", results = emptyList(), warnings = emptyList(), hasSearched = false, searchError = null)
     }
 
     /** Plays [song] and queues the rest of [queue] (the current results) around it. */
-    fun play(song: SongItem, queue: List<SongItem> = _state.value.results) {
+    fun play(song: Track, queue: List<Track> = _state.value.results) {
         val c = controller
         if (c == null) {
             pendingPlay = song to queue
             return
         }
-        val list = if (queue.any { it.id == song.id }) queue else listOf(song)
-        queueDurations = list.associate { it.id to (it.durationSeconds ?: 0) * 1000L }
+        val list = if (queue.any { it.key == song.key }) queue else listOf(song)
+        queueDurations = list.associate { it.key to it.durationMs }
         val items = list.map(::toMediaItem)
-        c.setMediaItems(items, list.indexOfFirst { it.id == song.id }, C.TIME_UNSET)
+        c.setMediaItems(items, list.indexOfFirst { it.key == song.key }, C.TIME_UNSET)
         _state.update { it.copy(playbackError = null) }
         c.prepare()
         c.play()
     }
 
-    private fun toMediaItem(song: SongItem): MediaItem =
+    private fun toMediaItem(song: Track): MediaItem =
         MediaItem.Builder()
-            .setMediaId(song.id)
-            // Placeholder: PlaybackService's resolver swaps in the real stream URL when it loads.
-            .setUri("https://music.youtube.com/watch?v=${song.id}")
-            .setCustomCacheKey(song.id)
+            .setMediaId(song.key)
+            // Placeholder: PlaybackService's resolver swaps in the real location when it loads.
+            .setUri(song.ref().toUri())
+            .setMimeType(song.mimeHint)
+            .setCustomCacheKey(song.key)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(song.title)
-                    .setArtist(song.artists.joinToString(", ") { it.name })
-                    .setArtworkUri(song.thumbnail?.let { Uri.parse(it.withImageSize(544)) })
+                    .setArtist(song.artist.ifBlank { song.sourceName })
+                    .setArtworkUri(song.artworkUrl?.let { Uri.parse(it) })
                     .build(),
             )
             .build()
@@ -237,6 +256,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 title = it.mediaMetadata.title?.toString().orEmpty(),
                 artist = it.mediaMetadata.artist?.toString().orEmpty(),
                 artworkUrl = it.mediaMetadata.artworkUri?.toString(),
+                sourceLabel = container.registry.byId(it.mediaId.substringBefore(':'))?.displayName.orEmpty(),
+                quality = audioFormatLabel(c.currentTracks),
+                notice = container.registry.notices.value[it.mediaId],
             )
         }
         val playerDuration = c.duration.takeIf { it != C.TIME_UNSET && it > 0 }

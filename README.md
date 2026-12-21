@@ -55,3 +55,16 @@ just run the command again after a minute). On a slow connection the Gradle down
 
 InnerTubeX is GPL-3.0 licensed; that applies to apps that link it. It is independent of YouTube/Google, and you
 are responsible for complying with their terms.
+
+## Modules (music sources)
+
+Settings (gear icon) > Modules lets you switch sources on/off and test them.
+
+- **Subsonic / Navidrome**: base URL, username, password. Streams the original file (`format=raw`), so FLAC stays FLAC; seeking uses HTTP Range.
+- **Local files**: audio indexed by MediaStore (needs audio permission).
+- **YouTube Music**: built in, always on, and the automatic fallback: if a module can't resolve a track, the same song is looked up on YouTube Music.
+- **Test module** runs separate *Search* and *Stream* checks (the stream check probes the first result and reports HTTP status, content-type, range support and sniffed format).
+
+Add a source by implementing `AudioSourceModule` (`searchTracks`, `resolveStream`, `testConnection`) and registering it in `ModuleRegistry`.
+
+Notes: cleartext HTTP is allowed so LAN servers work; the Subsonic password is stored unencrypted in app-private SharedPreferences.

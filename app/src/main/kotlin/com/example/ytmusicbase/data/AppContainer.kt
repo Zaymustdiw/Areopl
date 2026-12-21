@@ -1,14 +1,17 @@
 package com.example.ytmusicbase.data
 
+import android.content.Context
+import com.example.ytmusicbase.modules.LocalFilesModule
+import com.example.ytmusicbase.modules.ModuleRegistry
+import com.example.ytmusicbase.modules.ModuleSettings
+import com.example.ytmusicbase.modules.SubsonicModule
+import com.example.ytmusicbase.modules.YouTubeModule
 import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.cipher.PlayerConfigRepository
 import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
 import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
-import com.metrolist.innertubex.pages.SearchFilter
-import com.metrolist.innertubex.pages.SongItem
-import com.metrolist.innertubex.pages.searchPage
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -21,16 +24,18 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Owns the single, process-wide InnerTubeX stack:
+ * Owns the single, process-wide stack:
  *
- *   HttpClient (Ktor/OkHttp)  ->  InnerTube  ->  YouTubeCipherService (hosted QuackJS)
- *                                            ->  InnerTubeExtractor  ->  StreamRepository
+ *   HttpClient (Ktor/OkHttp) -> InnerTube -> YouTubeCipherService (hosted QuackJS)
+ *                                         -> InnerTubeExtractor -> StreamRepository -> YouTubeModule
+ *   ModuleSettings -> SubsonicModule, LocalFilesModule            \-> ModuleRegistry (with fallback)
  *
  * The caller owns the [HttpClient] (InnerTubeX never closes it), so [close] closes InnerTube
  * first, then the client.
  */
-class AppContainer : AutoCloseable {
+class AppContainer(context: Context) : AutoCloseable {
 
+    private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val closed = AtomicBoolean(false)
 
@@ -57,6 +62,14 @@ class AppContainer : AutoCloseable {
 
     val streams = StreamRepository(extractor)
 
+    val settings = ModuleSettings(appContext)
+
+    val registry = ModuleRegistry(
+        subsonic = SubsonicModule(httpClient, settings),
+        local = LocalFilesModule(appContext, settings),
+        youtube = YouTubeModule(innerTube, streams),
+    )
+
     /** Best effort: fetches the player config and compiles the player code ahead of time. */
     fun prewarm() {
         scope.launch {
@@ -69,11 +82,6 @@ class AppContainer : AutoCloseable {
             }
         }
     }
-
-    suspend fun searchSongs(query: String): List<SongItem> =
-        innerTube.searchPage(query, SearchFilter.SONGS).items
-            .filterIsInstance<SongItem>()
-            .distinctBy { it.id }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return

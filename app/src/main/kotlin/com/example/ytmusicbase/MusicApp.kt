@@ -10,7 +10,7 @@ class MusicApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        container = AppContainer()
+        container = AppContainer(this)
         // Fetch the player config and compile the player code (QuackJS) before the first play.
         container.prewarm()
     }

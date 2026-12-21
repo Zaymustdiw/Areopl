@@ -8,7 +8,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -28,21 +30,31 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val streams = (application as MusicApp).container.streams
+        val registry = (application as MusicApp).container.registry
 
-        // No user agent is set here on purpose: the headers InnerTubeX returns for the stream
-        // (including its User-Agent) are applied per request by StreamResolver.
+        // No user agent is set here on purpose: the headers a module returns (YouTube's include
+        // its User-Agent) are applied per request by StreamResolver.
+        // DefaultHttpDataSource sends "Accept-Encoding: identity" and a Range header for every
+        // non-zero position, which is what clean byte-range seeking against Subsonic needs.
         val http = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
+            .setAllowCrossProtocolRedirects(true)
+        // DefaultDataSource adds content:// (local files) on top of http(s).
+        val upstream = DefaultDataSource.Factory(this, http)
 
         val dataSourceFactory = ResolvingDataSource.Factory(
-            DataSource.Factory { ChunkedRangeDataSource(http) },
-            StreamResolver(streams),
+            DataSource.Factory { ChunkedRangeDataSource(upstream) },
+            StreamResolver(registry),
         )
 
+        // The placeholder URI has no file extension, so extractors are chosen from the response
+        // Content-Type (audio/flac and audio/x-flac both map to the FLAC extractor) and then by
+        // sniffing the header bytes. Constant-bitrate seeking makes MP3 seekable by byte offset.
+        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractors))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -58,7 +70,7 @@ class PlaybackService : MediaSessionService() {
         // play again re-runs extraction instead of reusing the same stream.
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                player.currentMediaItem?.mediaId?.let(streams::invalidate)
+                player.currentMediaItem?.mediaId?.let(registry::invalidate)
             }
         })
 
