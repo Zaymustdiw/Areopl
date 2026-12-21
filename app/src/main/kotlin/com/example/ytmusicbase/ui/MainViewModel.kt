@@ -28,6 +28,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+data class NowPlaying(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val artworkUrl: String?,
+)
+
 data class UiState(
     val query: String = "",
     val searching: Boolean = false,
@@ -35,13 +42,21 @@ data class UiState(
     val searchError: String? = null,
     val results: List<SongItem> = emptyList(),
 
-    val current: SongItem? = null,
+    val nowPlaying: NowPlaying? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val playbackError: String? = null,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val shuffle: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val hasNext: Boolean = false,
+    val hasPrevious: Boolean = false,
 )
+
+/** Rewrites a Google image URL ("...=w226-h226-...") to the requested square size. */
+fun String.withImageSize(px: Int): String =
+    replace(Regex("=w\\d+-h\\d+"), "=w$px-h$px")
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -51,7 +66,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var controller: MediaController? = null
-    private var pendingSong: SongItem? = null
+    private var pendingPlay: Pair<SongItem, List<SongItem>>? = null
+    private var queueDurations: Map<String, Long> = emptyMap()
     private var searchJob: Job? = null
 
     private val controllerFuture = MediaController.Builder(
@@ -61,6 +77,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = refreshFromPlayer()
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            _state.update { it.copy(playbackError = null) }
+        }
 
         override fun onPlayerError(error: PlaybackException) {
             val detail = (error.cause?.message ?: error.message).orEmpty().scrubUrls().take(160)
@@ -77,7 +97,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val connected = controllerFuture.get()
                     controller = connected
                     connected.addListener(playerListener)
-                    pendingSong?.also { pendingSong = null; play(it) } ?: refreshFromPlayer()
+                    val pending = pendingPlay
+                    if (pending != null) {
+                        pendingPlay = null
+                        play(pending.first, pending.second)
+                    } else {
+                        refreshFromPlayer()
+                    }
                 } catch (e: Exception) {
                     _state.update { it.copy(playbackError = "Player service unavailable: ${e.safeMessage()}") }
                 }
@@ -96,6 +122,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onQueryChange(value: String) = _state.update { it.copy(query = value) }
+
+    fun searchFor(query: String) {
+        onQueryChange(query)
+        search()
+    }
 
     fun search() {
         val query = _state.value.query.trim()
@@ -121,14 +152,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun play(song: SongItem) {
+    fun clearQuery() = _state.update {
+        it.copy(query = "", results = emptyList(), hasSearched = false, searchError = null)
+    }
+
+    /** Plays [song] and queues the rest of [queue] (the current results) around it. */
+    fun play(song: SongItem, queue: List<SongItem> = _state.value.results) {
         val c = controller
         if (c == null) {
-            pendingSong = song
+            pendingPlay = song to queue
             return
         }
-        val artist = song.artists.joinToString(", ") { it.name }
-        val item = MediaItem.Builder()
+        val list = if (queue.any { it.id == song.id }) queue else listOf(song)
+        queueDurations = list.associate { it.id to (it.durationSeconds ?: 0) * 1000L }
+        val items = list.map(::toMediaItem)
+        c.setMediaItems(items, list.indexOfFirst { it.id == song.id }, C.TIME_UNSET)
+        _state.update { it.copy(playbackError = null) }
+        c.prepare()
+        c.play()
+    }
+
+    private fun toMediaItem(song: SongItem): MediaItem =
+        MediaItem.Builder()
             .setMediaId(song.id)
             // Placeholder: PlaybackService's resolver swaps in the real stream URL when it loads.
             .setUri("https://music.youtube.com/watch?v=${song.id}")
@@ -136,23 +181,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(song.title)
-                    .setArtist(artist)
-                    .setArtworkUri(song.thumbnail?.let(Uri::parse))
+                    .setArtist(song.artists.joinToString(", ") { it.name })
+                    .setArtworkUri(song.thumbnail?.let { Uri.parse(it.withImageSize(544)) })
                     .build(),
             )
             .build()
-        _state.update {
-            it.copy(
-                current = song,
-                playbackError = null,
-                positionMs = 0L,
-                durationMs = (song.durationSeconds ?: 0) * 1000L,
-            )
-        }
-        c.setMediaItem(item)
-        c.prepare()
-        c.play()
-    }
 
     fun togglePlayPause() {
         val c = controller ?: return
@@ -162,10 +195,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state.update { it.copy(playbackError = null) }
         when (c.playbackState) {
-            Player.STATE_ENDED -> c.seekTo(0)
+            Player.STATE_ENDED -> c.seekTo(0, 0L)
             Player.STATE_IDLE -> c.prepare() // e.g. after an error; re-runs stream extraction
         }
         c.play()
+    }
+
+    fun next() {
+        controller?.seekToNext()
+    }
+
+    fun previous() {
+        controller?.seekToPrevious()
+    }
+
+    fun toggleShuffle() {
+        val c = controller ?: return
+        c.shuffleModeEnabled = !c.shuffleModeEnabled
+    }
+
+    fun cycleRepeat() {
+        val c = controller ?: return
+        c.repeatMode = when (c.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -175,13 +230,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshFromPlayer() {
         val c = controller ?: return
+        val item = c.currentMediaItem
+        val now = item?.let {
+            NowPlaying(
+                id = it.mediaId,
+                title = it.mediaMetadata.title?.toString().orEmpty(),
+                artist = it.mediaMetadata.artist?.toString().orEmpty(),
+                artworkUrl = it.mediaMetadata.artworkUri?.toString(),
+            )
+        }
         val playerDuration = c.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        val fallbackDuration = item?.let { queueDurations[it.mediaId] } ?: 0L
         _state.update {
             it.copy(
+                nowPlaying = now,
                 isPlaying = c.isPlaying,
                 isBuffering = c.playbackState == Player.STATE_BUFFERING,
                 positionMs = c.currentPosition.coerceAtLeast(0L),
-                durationMs = playerDuration ?: it.durationMs,
+                durationMs = playerDuration ?: fallbackDuration,
+                shuffle = c.shuffleModeEnabled,
+                repeatMode = c.repeatMode,
+                hasNext = c.hasNextMediaItem(),
+                hasPrevious = c.hasPreviousMediaItem(),
             )
         }
     }
