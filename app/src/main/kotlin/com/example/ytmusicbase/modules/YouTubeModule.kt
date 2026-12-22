@@ -5,6 +5,7 @@ import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.pages.SearchFilter
 import com.metrolist.innertubex.pages.SongItem
 import com.metrolist.innertubex.pages.searchPage
+import com.metrolist.innertubex.pages.watchQueue
 import java.io.IOException
 import java.net.URI
 import kotlin.math.abs
@@ -23,17 +24,23 @@ class YouTubeModule(
         innerTube.searchPage(query, SearchFilter.SONGS).items
             .filterIsInstance<SongItem>()
             .distinctBy { it.id }
-            .map { song ->
-                Track(
-                    sourceId = ID,
-                    sourceName = NAME,
-                    id = song.id,
-                    title = song.title,
-                    artist = song.artists.joinToString(", ") { it.name },
-                    durationMs = (song.durationSeconds ?: 0) * 1000L,
-                    artworkUrl = song.thumbnail?.replace(Regex("=w\\d+-h\\d+"), "=w544-h544"),
-                )
-            }
+            .map(::toTrack)
+
+    /** YouTube Music's automix radio for a song: similar songs, seed first. */
+    suspend fun radio(videoId: String): List<Track> =
+        innerTube.watchQueue(videoId = videoId, playlistId = "RDAMVM$videoId").items.items
+            .distinctBy { it.id }
+            .map(::toTrack)
+
+    private fun toTrack(song: SongItem) = Track(
+        sourceId = ID,
+        sourceName = NAME,
+        id = song.id,
+        title = song.title,
+        artist = song.artists.joinToString(", ") { it.name },
+        durationMs = (song.durationSeconds ?: 0) * 1000L,
+        artworkUrl = song.thumbnail?.replace(Regex("=w\\d+-h\\d+"), "=w544-h544"),
+    )
 
     override suspend fun resolveStream(trackId: String): ResolvedStream {
         val s = streams.get(trackId)

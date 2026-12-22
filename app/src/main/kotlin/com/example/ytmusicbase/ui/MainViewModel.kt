@@ -21,6 +21,8 @@ import com.example.ytmusicbase.modules.Track
 import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import com.example.ytmusicbase.modules.TrackRef
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +39,13 @@ data class NowPlaying(
     val sourceLabel: String = "",
     val quality: String? = null,
     val notice: String? = null,
+)
+
+data class QueueItem(
+    val key: String,
+    val title: String,
+    val artist: String,
+    val artworkUrl: String?,
 )
 
 data class UiState(
@@ -57,6 +66,12 @@ data class UiState(
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val hasNext: Boolean = false,
     val hasPrevious: Boolean = false,
+
+    val queue: List<QueueItem> = emptyList(),
+    val queueIndex: Int = -1,
+    val autoplay: Boolean = true,
+    val loadingSimilar: Boolean = false,
+    val similarError: String? = null,
 )
 
 /** Rewrites a Google image URL ("...=w226-h226-...") to the requested square size. */
@@ -74,6 +89,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingPlay: Pair<Track, List<Track>>? = null
     private var queueDurations: Map<String, Long> = emptyMap()
     private var searchJob: Job? = null
+    private var radioJob: Job? = null
+    private val prefs = application.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
 
     private val controllerFuture = MediaController.Builder(
         application,
@@ -85,7 +102,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             _state.update { it.copy(playbackError = null) }
+            topUpSimilar()
         }
+
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = refreshQueue()
 
         override fun onPlayerError(error: PlaybackException) {
             val detail = (error.cause?.message ?: error.message).orEmpty().scrubUrls().take(160)
@@ -96,12 +116,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        _state.update { it.copy(autoplay = prefs.getBoolean("autoplay", true)) }
         controllerFuture.addListener(
             {
                 try {
                     val connected = controllerFuture.get()
                     controller = connected
                     connected.addListener(playerListener)
+                    refreshQueue()
                     val pending = pendingPlay
                     if (pending != null) {
                         pendingPlay = null
@@ -181,13 +203,116 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingPlay = song to queue
             return
         }
-        val list = if (queue.any { it.key == song.key }) queue else listOf(song)
+        val autoplay = _state.value.autoplay
+        // With autoplay on, the queue starts with just this song and similar ones are appended.
+        val list = if (!autoplay && queue.any { it.key == song.key }) queue else listOf(song)
         queueDurations = list.associate { it.key to it.durationMs }
+        radioJob?.cancel()
         val items = list.map(::toMediaItem)
         c.setMediaItems(items, list.indexOfFirst { it.key == song.key }, C.TIME_UNSET)
         _state.update { it.copy(playbackError = null) }
         c.prepare()
         c.play()
+        if (autoplay) loadSimilar(song.ref())
+    }
+
+    private fun loadSimilar(seed: TrackRef) {
+        radioJob?.cancel()
+        radioJob = viewModelScope.launch {
+            _state.update { it.copy(loadingSimilar = true, similarError = null) }
+            try {
+                val similar = container.registry.similarTo(seed)
+                val c = controller ?: return@launch
+                val existing = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }.toSet()
+                val fresh = similar.filter { it.key !in existing && it.key != seed.key }.take(25)
+                if (fresh.isNotEmpty()) {
+                    queueDurations = queueDurations + fresh.associate { it.key to it.durationMs }
+                    c.addMediaItems(fresh.map(::toMediaItem))
+                } else if (similar.isEmpty()) {
+                    _state.update { it.copy(similarError = "No similar songs found") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(similarError = "Couldn't load similar songs - ${e.safeMessage()}") }
+            } finally {
+                if (radioJob === currentCoroutineContext()[Job]) {
+                    _state.update { it.copy(loadingSimilar = false) }
+                }
+            }
+        }
+    }
+
+    /** Keeps the queue from running dry: when 2 or fewer songs remain, fetch more like the last one. */
+    private fun topUpSimilar() {
+        val c = controller ?: return
+        if (!_state.value.autoplay || radioJob?.isActive == true || c.mediaItemCount == 0) return
+        if (c.mediaItemCount - c.currentMediaItemIndex > 3) return
+        val uri = c.getMediaItemAt(c.mediaItemCount - 1).localConfiguration?.uri ?: return
+        loadSimilar(TrackRef.parse(uri) ?: return)
+    }
+
+    fun toggleAutoplay() {
+        val on = !_state.value.autoplay
+        prefs.edit().putBoolean("autoplay", on).apply()
+        _state.update { it.copy(autoplay = on, similarError = null) }
+        if (on) {
+            val c = controller ?: return
+            val uri = c.currentMediaItem?.localConfiguration?.uri ?: return
+            loadSimilar(TrackRef.parse(uri) ?: return)
+        } else {
+            radioJob?.cancel()
+            _state.update { it.copy(loadingSimilar = false) }
+        }
+    }
+
+    // ---- queue ----------------------------------------------------------------------------
+
+    fun playNext(track: Track) = enqueue(track, next = true)
+
+    fun addToQueue(track: Track) = enqueue(track, next = false)
+
+    private fun enqueue(track: Track, next: Boolean) {
+        val c = controller ?: return
+        queueDurations = queueDurations + (track.key to track.durationMs)
+        if (c.mediaItemCount == 0) {
+            play(track, listOf(track))
+            return
+        }
+        val item = toMediaItem(track)
+        if (next) c.addMediaItem(c.currentMediaItemIndex + 1, item) else c.addMediaItem(item)
+    }
+
+    fun playQueueItem(index: Int) {
+        val c = controller ?: return
+        if (index !in 0 until c.mediaItemCount) return
+        c.seekTo(index, 0L)
+        c.prepare()
+        c.play()
+    }
+
+    fun removeQueueItem(index: Int) {
+        val c = controller ?: return
+        if (index in 0 until c.mediaItemCount) c.removeMediaItem(index)
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        val c = controller ?: return
+        if (from in 0 until c.mediaItemCount && to in 0 until c.mediaItemCount) c.moveMediaItem(from, to)
+    }
+
+    private fun refreshQueue() {
+        val c = controller ?: return
+        val items = (0 until c.mediaItemCount).map { i ->
+            val m = c.getMediaItemAt(i)
+            QueueItem(
+                key = m.mediaId,
+                title = m.mediaMetadata.title?.toString().orEmpty(),
+                artist = m.mediaMetadata.artist?.toString().orEmpty(),
+                artworkUrl = m.mediaMetadata.artworkUri?.toString(),
+            )
+        }
+        _state.update { it.copy(queue = items, queueIndex = c.currentMediaItemIndex) }
     }
 
     private fun toMediaItem(song: Track): MediaItem =
@@ -274,12 +399,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repeatMode = c.repeatMode,
                 hasNext = c.hasNextMediaItem(),
                 hasPrevious = c.hasPreviousMediaItem(),
+                queueIndex = c.currentMediaItemIndex,
             )
         }
     }
 
     override fun onCleared() {
         searchJob?.cancel()
+        radioJob?.cancel()
         controller?.removeListener(playerListener)
         MediaController.releaseFuture(controllerFuture)
         controller = null

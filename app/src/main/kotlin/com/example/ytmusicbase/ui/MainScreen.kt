@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -19,12 +20,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
@@ -39,6 +46,10 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -161,6 +172,8 @@ fun MainScreen(onOpenModules: () -> Unit, viewModel: MainViewModel = viewModel()
                         playingId = now?.id,
                         isPlaying = state.isPlaying,
                         onClick = { viewModel.play(it) },
+                        onPlayNext = viewModel::playNext,
+                        onAddToQueue = viewModel::addToQueue,
                     )
 
                     state.searching -> Unit
@@ -185,9 +198,21 @@ fun MainScreen(onOpenModules: () -> Unit, viewModel: MainViewModel = viewModel()
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
-            PlayerSheet(
+            var showQueue by rememberSaveable { mutableStateOf(false) }
+            if (showQueue) {
+                QueueView(
+                    state = state,
+                    onBack = { showQueue = false },
+                    onPlay = viewModel::playQueueItem,
+                    onRemove = viewModel::removeQueueItem,
+                    onMove = viewModel::moveQueueItem,
+                    onToggleAutoplay = viewModel::toggleAutoplay,
+                )
+            } else PlayerSheet(
                 state = state,
                 now = now,
+                onOpenQueue = { showQueue = true },
+                onToggleAutoplay = viewModel::toggleAutoplay,
                 onCollapse = { showPlayer = false },
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onNext = viewModel::next,
@@ -320,6 +345,8 @@ private fun ResultsList(
     playingId: String?,
     isPlaying: Boolean,
     onClick: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         items(results, key = { it.key }) { song ->
@@ -367,6 +394,22 @@ private fun ResultsList(
                             formatTime(it),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Play next") },
+                            onClick = { menu = false; onPlayNext(song) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Add to queue") },
+                            onClick = { menu = false; onAddToQueue(song) },
                         )
                     }
                 }
@@ -462,6 +505,8 @@ private fun MiniPlayer(
 private fun PlayerSheet(
     state: UiState,
     now: NowPlaying,
+    onOpenQueue: () -> Unit,
+    onToggleAutoplay: () -> Unit,
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -569,6 +614,34 @@ private fun PlayerSheet(
             }
         }
 
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = state.autoplay,
+                onClick = onToggleAutoplay,
+                label = { Text("Autoplay similar") },
+                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            )
+            TextButton(onClick = onOpenQueue) {
+                Icon(Icons.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Queue (${state.queue.size})")
+            }
+        }
+        Text(
+            when (state.repeatMode) {
+                Player.REPEAT_MODE_ONE -> "Repeat: this song"
+                Player.REPEAT_MODE_ALL -> "Repeat: whole queue"
+                else -> "Repeat: off"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
         if (state.playbackError != null) {
             Spacer(Modifier.height(12.dp))
             Text(
@@ -577,6 +650,97 @@ private fun PlayerSheet(
                 color = MaterialTheme.colorScheme.error,
                 textAlign = TextAlign.Center,
             )
+        }
+    }
+}
+
+@Composable
+private fun QueueView(
+    state: UiState,
+    onBack: () -> Unit,
+    onPlay: (Int) -> Unit,
+    onRemove: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onToggleAutoplay: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Back to player")
+            }
+            Text(
+                "Queue",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            FilterChip(
+                selected = state.autoplay,
+                onClick = onToggleAutoplay,
+                label = { Text("Autoplay") },
+                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            )
+        }
+        if (state.loadingSimilar) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+            Text(
+                "Finding similar songs...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        state.similarError?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+            itemsIndexed(state.queue, key = { i, q -> "$i:${q.key}" }) { i, q ->
+                val current = i == state.queueIndex
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPlay(i) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Artwork(url = q.artworkUrl, modifier = Modifier.size(44.dp), corner = 8.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            q.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            q.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (current) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = "Playing", tint = MaterialTheme.colorScheme.primary)
+                    }
+                    IconButton(onClick = { onMove(i, i - 1) }, enabled = i > 0) {
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up")
+                    }
+                    IconButton(onClick = { onMove(i, i + 1) }, enabled = i < state.queue.lastIndex) {
+                        Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down")
+                    }
+                    IconButton(onClick = { onRemove(i) }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Remove")
+                    }
+                }
+            }
         }
     }
 }

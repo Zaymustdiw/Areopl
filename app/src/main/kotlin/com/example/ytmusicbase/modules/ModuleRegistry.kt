@@ -92,6 +92,12 @@ class ModuleRegistry(
         return stream
     }
 
+    /** Songs similar to [ref], from YouTube Music's radio (other sources are matched there first). */
+    suspend fun similarTo(ref: TrackRef): List<Track> {
+        val ytId = if (ref.sourceId == YouTubeModule.ID) ref.id else youtube.findMatch(ref)?.id
+        return if (ytId == null) emptyList() else youtube.radio(ytId)
+    }
+
     fun invalidate(key: String) {
         val source = key.substringBefore(':')
         val id = key.substringAfter(':', "")
