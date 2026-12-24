@@ -26,11 +26,13 @@ import com.example.ytmusicbase.modules.TrackRef
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+@Immutable
 data class NowPlaying(
     val id: String,
     val title: String,
@@ -41,6 +43,7 @@ data class NowPlaying(
     val notice: String? = null,
 )
 
+@Immutable
 data class QueueItem(
     val key: String,
     val title: String,
@@ -48,6 +51,11 @@ data class QueueItem(
     val artworkUrl: String?,
 )
 
+/** Playback position, kept out of [UiState] so ticking doesn't recompose the whole UI. */
+@Immutable
+data class Progress(val positionMs: Long = 0L, val durationMs: Long = 0L)
+
+@Immutable
 data class UiState(
     val query: String = "",
     val searching: Boolean = false,
@@ -55,13 +63,14 @@ data class UiState(
     val searchError: String? = null,
     val results: List<Track> = emptyList(),
     val warnings: List<String> = emptyList(),
+    val suggestions: List<String> = emptyList(),
+    /** True while the user is editing the query (suggestions shown instead of results). */
+    val editing: Boolean = false,
 
     val nowPlaying: NowPlaying? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val playbackError: String? = null,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
     val shuffle: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val hasNext: Boolean = false,
@@ -85,12 +94,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    private val _progress = MutableStateFlow(Progress())
+    val progress: StateFlow<Progress> = _progress.asStateFlow()
+
     private var controller: MediaController? = null
     private var pendingPlay: Pair<Track, List<Track>>? = null
     private var queueDurations: Map<String, Long> = emptyMap()
     private var searchJob: Job? = null
     private var radioJob: Job? = null
-    private val prefs = application.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+    private var suggestJob: Job? = null
+    private var countedKey: String? = null
+    private val appPrefs = container.appPrefs
+    private val library = container.library
 
     private val controllerFuture = MediaController.Builder(
         application,
@@ -102,6 +117,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             _state.update { it.copy(playbackError = null) }
+            countedKey = null
             topUpSimilar()
         }
 
@@ -116,7 +132,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        _state.update { it.copy(autoplay = prefs.getBoolean("autoplay", true)) }
+        viewModelScope.launch {
+            appPrefs.state.collect { p ->
+                val was = _state.value.autoplay
+                _state.update { it.copy(autoplay = p.autoplay) }
+                if (!p.autoplay && was) {
+                    radioJob?.cancel()
+                    _state.update { it.copy(loadingSimilar = false) }
+                }
+            }
+        }
         controllerFuture.addListener(
             {
                 try {
@@ -143,17 +168,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.registry.notices.collect { refreshFromPlayer() }
         }
 
-        // Position ticks only matter while audio is actually playing.
+        // Position ticks only matter while audio is actually playing. They go to their own flow.
         viewModelScope.launch {
             while (isActive) {
-                delay(500)
+                delay(400)
                 val c = controller ?: continue
-                if (c.isPlaying) refreshFromPlayer()
+                if (c.isPlaying) {
+                    publishProgress(c)
+                    recordPlayIfDue(c)
+                }
             }
         }
     }
 
-    fun onQueryChange(value: String) = _state.update { it.copy(query = value) }
+    fun onQueryChange(value: String) {
+        _state.update { it.copy(query = value, editing = true) }
+        suggestJob?.cancel()
+        val q = value.trim()
+        if (q.isEmpty()) {
+            _state.update { it.copy(suggestions = emptyList()) }
+            return
+        }
+        suggestJob = viewModelScope.launch {
+            delay(250) // debounce typing
+            try {
+                val list = container.registry.youtube.suggest(q)
+                _state.update { it.copy(suggestions = list) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.update { it.copy(suggestions = emptyList()) }
+            }
+        }
+    }
+
+    fun setEditing(editing: Boolean) = _state.update { it.copy(editing = editing) }
 
     fun searchFor(query: String) {
         onQueryChange(query)
@@ -164,8 +213,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val query = _state.value.query.trim()
         if (query.isEmpty()) return
         searchJob?.cancel()
+        suggestJob?.cancel()
+        appPrefs.addRecentSearch(query)
         searchJob = viewModelScope.launch {
-            _state.update { it.copy(searching = true, searchError = null) }
+            _state.update { it.copy(searching = true, searchError = null, editing = false, suggestions = emptyList()) }
             try {
                 val outcome = container.registry.search(query)
                 _state.update {
@@ -193,7 +244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearQuery() = _state.update {
-        it.copy(query = "", results = emptyList(), warnings = emptyList(), hasSearched = false, searchError = null)
+        it.copy(query = "", results = emptyList(), warnings = emptyList(), hasSearched = false, searchError = null, suggestions = emptyList(), editing = true)
     }
 
     /** Plays [song] and queues the rest of [queue] (the current results) around it. */
@@ -254,7 +305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAutoplay() {
         val on = !_state.value.autoplay
-        prefs.edit().putBoolean("autoplay", on).apply()
+        appPrefs.update { it.copy(autoplay = on) }
         _state.update { it.copy(autoplay = on, similarError = null) }
         if (on) {
             val c = controller ?: return
@@ -264,6 +315,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             radioJob?.cancel()
             _state.update { it.copy(loadingSimilar = false) }
         }
+    }
+
+    /** Plays [tracks] exactly as given (playlists, albums, Replay): no results-list queue, no radio seed. */
+    fun playList(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false) {
+        val c = controller ?: return
+        if (tracks.isEmpty()) return
+        val list = if (shuffle) tracks.shuffled() else tracks
+        val start = if (shuffle) 0 else startIndex.coerceIn(0, list.lastIndex)
+        radioJob?.cancel()
+        queueDurations = list.associate { it.key to it.durationMs }
+        c.setMediaItems(list.map(::toMediaItem), start, C.TIME_UNSET)
+        _state.update { it.copy(playbackError = null, similarError = null) }
+        c.prepare()
+        c.play()
+    }
+
+    /** The currently loaded track as a [Track], for "add to playlist" and similar actions. */
+    fun currentTrack(): Track? {
+        val c = controller ?: return null
+        val item = c.currentMediaItem ?: return null
+        return trackFromMediaItem(item)
+    }
+
+    private fun trackFromMediaItem(m: MediaItem): Track? {
+        val ref = TrackRef.parse(m.localConfiguration?.uri ?: return null) ?: return null
+        return Track(
+            sourceId = ref.sourceId,
+            sourceName = container.registry.byId(ref.sourceId)?.displayName.orEmpty(),
+            id = ref.id,
+            title = m.mediaMetadata.title?.toString().orEmpty(),
+            artist = m.mediaMetadata.artist?.toString().orEmpty(),
+            durationMs = ref.durationMs,
+            artworkUrl = m.mediaMetadata.artworkUri?.toString(),
+            mimeHint = m.localConfiguration?.mimeType,
+            artistId = ref.artistId,
+        )
+    }
+
+    /** Counts a play once a song has been heard for 30 s (or half of a short song). */
+    private fun recordPlayIfDue(c: MediaController) {
+        val item = c.currentMediaItem ?: return
+        if (countedKey == item.mediaId) return
+        val duration = c.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: queueDurations[item.mediaId] ?: 0L
+        val threshold = if (duration > 0) minOf(30_000L, duration / 2).coerceAtLeast(5_000L) else 30_000L
+        if (c.currentPosition >= threshold) {
+            countedKey = item.mediaId
+            trackFromMediaItem(item)?.let(library::recordPlay)
+        }
+    }
+
+    private fun publishProgress(c: MediaController) {
+        val playerDuration = c.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        val fallback = c.currentMediaItem?.let { queueDurations[it.mediaId] } ?: 0L
+        _progress.value = Progress(c.currentPosition.coerceAtLeast(0L), playerDuration ?: fallback)
     }
 
     // ---- queue ----------------------------------------------------------------------------
@@ -369,7 +474,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seekTo(positionMs: Long) {
         controller?.seekTo(positionMs)
-        _state.update { it.copy(positionMs = positionMs) }
+        _progress.update { it.copy(positionMs = positionMs) }
     }
 
     private fun refreshFromPlayer() {
@@ -386,15 +491,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notice = container.registry.notices.value[it.mediaId],
             )
         }
-        val playerDuration = c.duration.takeIf { it != C.TIME_UNSET && it > 0 }
-        val fallbackDuration = item?.let { queueDurations[it.mediaId] } ?: 0L
+        publishProgress(c)
         _state.update {
             it.copy(
                 nowPlaying = now,
                 isPlaying = c.isPlaying,
                 isBuffering = c.playbackState == Player.STATE_BUFFERING,
-                positionMs = c.currentPosition.coerceAtLeast(0L),
-                durationMs = playerDuration ?: fallbackDuration,
                 shuffle = c.shuffleModeEnabled,
                 repeatMode = c.repeatMode,
                 hasNext = c.hasNextMediaItem(),
@@ -406,6 +508,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         searchJob?.cancel()
+        suggestJob?.cancel()
         radioJob?.cancel()
         controller?.removeListener(playerListener)
         MediaController.releaseFuture(controllerFuture)

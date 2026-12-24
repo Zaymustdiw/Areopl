@@ -2,13 +2,17 @@ package com.example.ytmusicbase.modules
 
 import com.example.ytmusicbase.data.StreamRepository
 import com.metrolist.innertubex.InnerTube
+import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.pages.SearchFilter
 import com.metrolist.innertubex.pages.SongItem
 import com.metrolist.innertubex.pages.searchPage
 import com.metrolist.innertubex.pages.watchQueue
+import io.ktor.client.statement.bodyAsText
 import java.io.IOException
 import java.net.URI
 import kotlin.math.abs
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** The built-in source and the fallback for every other module. Always enabled. */
 class YouTubeModule(
@@ -24,23 +28,35 @@ class YouTubeModule(
         innerTube.searchPage(query, SearchFilter.SONGS).items
             .filterIsInstance<SongItem>()
             .distinctBy { it.id }
-            .map(::toTrack)
+            .map { it.toTrack() }
 
     /** YouTube Music's automix radio for a song: similar songs, seed first. */
     suspend fun radio(videoId: String): List<Track> =
         innerTube.watchQueue(videoId = videoId, playlistId = "RDAMVM$videoId").items.items
             .distinctBy { it.id }
-            .map(::toTrack)
+            .map { it.toTrack() }
 
-    private fun toTrack(song: SongItem) = Track(
-        sourceId = ID,
-        sourceName = NAME,
-        id = song.id,
-        title = song.title,
-        artist = song.artists.joinToString(", ") { it.name },
-        durationMs = (song.durationSeconds ?: 0) * 1000L,
-        artworkUrl = song.thumbnail?.replace(Regex("=w\\d+-h\\d+"), "=w544-h544"),
-    )
+    /** Autocomplete suggestions for a partially typed query. */
+    suspend fun suggest(query: String): List<String> {
+        val body = innerTube.getSearchSuggestions(YouTubeClient.WEB_REMIX, query).bodyAsText()
+        val out = LinkedHashSet<String>()
+        collectSuggestions(JSONObject(body), out)
+        return out.take(8)
+    }
+
+    private fun collectSuggestions(node: Any?, out: MutableSet<String>) {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("searchSuggestionRenderer")?.optJSONObject("suggestion")
+                    ?.optJSONArray("runs")?.let { runs ->
+                        val text = (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() }
+                        if (text.isNotBlank()) out += text.trim()
+                    }
+                node.keys().forEach { collectSuggestions(node.opt(it), out) }
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectSuggestions(node.opt(i), out)
+        }
+    }
 
     override suspend fun resolveStream(trackId: String): ResolvedStream {
         val s = streams.get(trackId)
@@ -124,3 +140,14 @@ internal fun isAllowedMediaUrl(url: String): Boolean =
     } catch (_: Exception) {
         false
     }
+
+internal fun SongItem.toTrack(): Track = Track(
+    sourceId = YouTubeModule.ID,
+    sourceName = YouTubeModule.NAME,
+    id = id,
+    title = title,
+    artist = artists.joinToString(", ") { it.name },
+    durationMs = (durationSeconds ?: 0) * 1000L,
+    artworkUrl = thumbnail?.replace(Regex("=w\\d+-h\\d+"), "=w544-h544"),
+    artistId = artists.firstOrNull()?.id,
+)

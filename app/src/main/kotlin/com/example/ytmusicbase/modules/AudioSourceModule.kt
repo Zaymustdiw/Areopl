@@ -1,10 +1,12 @@
 package com.example.ytmusicbase.modules
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import com.example.ytmusicbase.data.safeMessage
 import kotlinx.coroutines.CancellationException
 
 /** A playable track from any source. [key] is globally unique and doubles as the MediaItem id. */
+@Immutable
 data class Track(
     val sourceId: String,
     val sourceName: String,
@@ -16,10 +18,12 @@ data class Track(
     /** Short container label for the list, e.g. "FLAC". Only a hint; the player shows the real one. */
     val formatHint: String? = null,
     val mimeHint: String? = null,
+    /** YouTube Music channel id of the main artist, when known (opens the artist profile). */
+    val artistId: String? = null,
 ) {
     val key: String get() = "$sourceId:$id"
 
-    fun ref() = TrackRef(sourceId, id, title, artist, durationMs)
+    fun ref() = TrackRef(sourceId, id, title, artist, durationMs, artistId)
 }
 
 /**
@@ -32,6 +36,7 @@ data class TrackRef(
     val title: String,
     val artist: String,
     val durationMs: Long,
+    val artistId: String? = null,
 ) {
     val key: String get() = "$sourceId:$id"
 
@@ -42,6 +47,7 @@ data class TrackRef(
         .appendQueryParameter("t", title)
         .appendQueryParameter("a", artist)
         .appendQueryParameter("d", durationMs.toString())
+        .apply { if (artistId != null) appendQueryParameter("ai", artistId) }
         .build()
 
     companion object {
@@ -55,6 +61,7 @@ data class TrackRef(
                 title = uri.getQueryParameter("t").orEmpty(),
                 artist = uri.getQueryParameter("a").orEmpty(),
                 durationMs = uri.getQueryParameter("d")?.toLongOrNull() ?: 0L,
+                artistId = uri.getQueryParameter("ai"),
             )
         }
     }

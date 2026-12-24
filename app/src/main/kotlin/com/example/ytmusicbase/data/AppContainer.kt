@@ -63,6 +63,8 @@ class AppContainer(context: Context) : AutoCloseable {
     val streams = StreamRepository(extractor)
 
     val settings = ModuleSettings(appContext)
+    val appPrefs = AppPrefs(appContext)
+    val library = LibraryStore(appContext, scope)
 
     val registry = ModuleRegistry(
         subsonic = SubsonicModule(httpClient, settings),
