@@ -2,8 +2,10 @@ package com.example.ytmusicbase.modules
 
 import android.util.Log
 import com.example.ytmusicbase.data.StreamUnavailableException
+import com.example.ytmusicbase.data.isConnectivityProblem
 import com.example.ytmusicbase.data.safeMessage
 import java.io.IOException
+import java.net.ConnectException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -83,7 +85,8 @@ class ModuleRegistry(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw IOException("${module.displayName} failed ($reason); YouTube Music lookup failed too")
+            val message = "${module.displayName} failed ($reason); YouTube Music lookup failed too"
+            throw if (e.isConnectivityProblem()) ConnectException(message) else IOException(message)
         } ?: throw StreamUnavailableException("${module.displayName} failed ($reason); no YouTube Music match found")
 
         val stream = youtube.resolveStream(match.id)

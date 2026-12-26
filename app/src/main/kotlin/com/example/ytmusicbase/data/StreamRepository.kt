@@ -4,6 +4,7 @@ import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.ExtractedStream
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.StreamResolveException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,11 +35,17 @@ class StreamRepository(private val extractor: InnerTubeExtractor) {
     }
 
     private suspend fun extract(videoId: String): ExtractedStream {
-        val stream = extractor.extract(
-            videoId = videoId,
-            hints = HINTS,
-            audioQuality = AudioQuality.HIGH,
-        ) ?: throw StreamUnavailableException()
+        val stream = try {
+            extractor.extract(
+                videoId = videoId,
+                hints = HINTS,
+                audioQuality = AudioQuality.HIGH,
+            )
+        } catch (e: StreamResolveException) {
+            if (e.reason == StreamResolveException.Reason.NETWORK) throw e
+            // YouTube answered and said no, so asking again straight away is pointless.
+            throw StreamUnavailableException(e.message.orEmpty().scrubUrls())
+        } ?: throw StreamUnavailableException()
         val now = System.currentTimeMillis()
         synchronized(cache) {
             cache[videoId] = Entry(stream, validUntil(stream, now))

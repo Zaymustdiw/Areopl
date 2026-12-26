@@ -2,12 +2,9 @@ package com.example.ytmusicbase.playback
 
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import com.example.ytmusicbase.data.isConnectivityProblem
 import com.example.ytmusicbase.modules.LocalFilesModule
 import com.example.ytmusicbase.modules.ModuleRegistry
-import io.ktor.client.plugins.HttpRequestTimeoutException
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import kotlin.math.abs
 
 /**
@@ -33,7 +30,7 @@ internal class PlaybackRecovery(
         registry.invalidate(key)
 
         val needsNetwork = !key.startsWith("${LocalFilesModule.ID}:")
-        if (needsNetwork && (!isOnline() || error.isConnectivityProblem())) return
+        if (needsNetwork && (!isOnline() || error.isFromConnection())) return
 
         val position = player.currentPosition
         val alreadyRetried = retriedKey == key && abs(position - retriedAtMs) < PROGRESS_MS
@@ -53,13 +50,10 @@ internal class PlaybackRecovery(
         if (playbackState == Player.STATE_READY) skippedInARow = 0
     }
 
-    private fun PlaybackException.isConnectivityProblem(): Boolean =
+    private fun PlaybackException.isFromConnection(): Boolean =
         errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            generateSequence<Throwable>(cause) { it.cause }.any {
-                it is UnknownHostException || it is ConnectException ||
-                    it is SocketTimeoutException || it is HttpRequestTimeoutException
-            }
+            cause?.isConnectivityProblem() == true
 
     private companion object {
         const val MAX_SKIPS = 3
