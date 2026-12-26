@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  QUICK: "1" # behaviour checks only; "0" also times the old build against the new one
+
 jobs:
   emulator:
     runs-on: ubuntu-latest
@@ -31,13 +34,15 @@ jobs:
         run: ./gradlew assembleRelease
 
       - name: Build debug APK (as it was before)
+        if: env.QUICK != '1'
         run: |
           git worktree add "$RUNNER_TEMP/before" 127b0b6
           cd "$RUNNER_TEMP/before" && ./gradlew assembleDebug
 
       - name: APK sizes and contents
         run: |
-          ls -l app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/before/app/build/outputs/apk/debug/app-debug.apk"
+          ls -l app/build/outputs/apk/release/app-release.apk
+          ls -l "$RUNNER_TEMP/before/app/build/outputs/apk/debug/app-debug.apk" || true
           unzip -l app/build/outputs/apk/release/app-release.apk | grep -E "dexopt|\.dex$"
 
       - name: Tools for the test

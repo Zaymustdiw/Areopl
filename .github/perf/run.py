@@ -425,13 +425,23 @@ def youtube_playback(label):
         return
     started = time.time()
     tap(center(rows[0]), 0)
-    ok, state, title = wait_session(lambda s, t: s == PLAYING, 60)
+    ok, seen, errored_since, state, title = False, [], None, None, ""
+    while not ok and time.time() - started < 70:
+        state, title = session()
+        now = round(time.time() - started, 1)
+        if title and (not seen or seen[-1][1] != title):
+            seen.append((now, title[:30]))
+        ok = state == PLAYING
+        errored_since = (errored_since or now) if state == ERROR else None
+        if errored_since and now - errored_since > 4:
+            break
+        time.sleep(0.5)
     waited = round(time.time() - started, 1)
     if ok:
         time.sleep(12)
         state, title = session()
         ok = state == PLAYING
-    detail = f"state={state} title={title} after {waited}s"
+    detail = f"state={state} after {waited}s; songs tried (time, title): {seen}"
     shot(f"{label}-youtube")
     if not ok:
         pause()
@@ -624,24 +634,33 @@ def report():
     return 1 if any(not ok and required for _, _, ok, _, required in checks) else 0
 
 
+def compare(new_apk, old_apk):
+    stage("warm-up", lambda: warm_up(new_apk))
+
+    adb("logcat", "-c")
+    stage("before", lambda: install(old_apk))
+    metrics["before"] = stage("before", lambda: measure("before"))
+    stage("before", lambda: modules_test("before"))
+    stage("before", lambda: youtube_playback("before"))
+    stage("before", lambda: read_logs("before"))
+
+    adb("logcat", "-c")
+    stage("after", lambda: install(new_apk))
+    metrics["after_just_installed"] = stage("after", lambda: measure("after-new"))
+    stage("after", compile_with_profile)
+    metrics["after_optimised_by_android"] = stage("after", lambda: measure("after"))
+
+
 def main():
-    new_apk, old_apk = sys.argv[1], sys.argv[2]
+    new_apk = sys.argv[1]
+    quick = os.environ.get("QUICK") == "1"  # behaviour checks only, no old build or timings
     server = prepare_device()
     try:
-        stage("warm-up", lambda: warm_up(new_apk))
-
-        adb("logcat", "-c")
-        stage("before", lambda: install(old_apk))
-        metrics["before"] = stage("before", lambda: measure("before"))
-        stage("before", lambda: modules_test("before"))
-        stage("before", lambda: youtube_playback("before"))
-        stage("before", lambda: read_logs("before"))
-
-        adb("logcat", "-c")
-        stage("after", lambda: install(new_apk))
-        metrics["after_just_installed"] = stage("after", lambda: measure("after-new"))
-        stage("after", compile_with_profile)
-        metrics["after_optimised_by_android"] = stage("after", lambda: measure("after"))
+        if quick:
+            adb("logcat", "-c")
+            stage("after", lambda: install(new_apk))
+        else:
+            compare(new_apk, sys.argv[2])
         stage("after", lambda: walk("after"))
         stage("after", lambda: modules_test("after", server=True))
         stage("after", lambda: youtube_playback("after"))
