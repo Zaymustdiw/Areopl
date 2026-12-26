@@ -2,8 +2,10 @@ package com.example.ytmusicbase.data
 
 import java.io.IOException
 
-class StreamUnavailableException :
-    IOException("No playable audio stream was returned for this track")
+/** A track that stays unplayable however often it is asked for, so the player doesn't keep retrying. */
+class StreamUnavailableException(
+    message: String = "No playable audio stream was returned for this track",
+) : IOException(message)
 
 private val URL_REGEX = Regex("""https?://\S+""")
 

@@ -75,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -86,6 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.example.ytmusicbase.modules.Track
 import kotlinx.coroutines.flow.StateFlow
 
@@ -138,8 +140,9 @@ internal fun ErrorCard(message: String, onRetry: () -> Unit) {
 }
 
 
+/** [requestPx] loads the image at that size instead of the size it is shown at. */
 @Composable
-internal fun Artwork(url: String?, modifier: Modifier, corner: Dp) {
+internal fun Artwork(url: String?, modifier: Modifier, corner: Dp, requestPx: Int? = null) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(corner))
@@ -152,8 +155,14 @@ internal fun Artwork(url: String?, modifier: Modifier, corner: Dp) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (url != null) {
+            val context = LocalContext.current
+            val model: Any = if (requestPx == null) {
+                url
+            } else {
+                remember(url, requestPx) { ImageRequest.Builder(context).data(url).size(requestPx).build() }
+            }
             AsyncImage(
-                model = url,
+                model = model,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,

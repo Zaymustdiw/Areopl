@@ -31,20 +31,22 @@ private val FALLBACK_MOODS = listOf("Chill", "Workout", "Focus", "Party", "Roman
 @Composable
 fun SearchScreen(vm: MainViewModel, browse: BrowseViewModel, onSettings: () -> Unit) {
     val container = (LocalContext.current.applicationContext as MusicApp).container
-    val state by vm.state.collectAsStateWithLifecycle()
+    val search by vm.searchState.collectAsStateWithLifecycle()
+    val highlight by vm.highlight.collectAsStateWithLifecycle()
+    val query = vm.query
     val prefs by container.appPrefs.state.collectAsStateWithLifecycle()
     val moods by browse.moods.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
 
     LaunchedEffect(Unit) { browse.loadMoods() }
 
-    val showResults = state.query.isNotBlank() && !state.editing
-    val showSuggestions = state.query.isNotBlank() && state.editing
+    val showResults = query.isNotBlank() && !search.editing
+    val showSuggestions = query.isNotBlank() && search.editing
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader("Search", onSettings)
         SearchField(
-            query = state.query,
+            query = query,
             onQueryChange = vm::onQueryChange,
             onClear = vm::clearQuery,
             onFocus = { vm.setEditing(true) },
@@ -53,7 +55,7 @@ fun SearchScreen(vm: MainViewModel, browse: BrowseViewModel, onSettings: () -> U
                 vm.search()
             },
         )
-        if (state.searching) {
+        if (search.searching) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
         } else {
             Spacer(Modifier.height(12.dp))
@@ -61,29 +63,30 @@ fun SearchScreen(vm: MainViewModel, browse: BrowseViewModel, onSettings: () -> U
 
         when {
             showSuggestions -> LazyColumn(Modifier.fillMaxSize()) {
-                items(state.suggestions) { s ->
+                items(search.suggestions, key = { it }) { s ->
                     SuggestionRow(s, onPick = { focus.clearFocus(); vm.searchFor(s) }, onFill = { vm.onQueryChange(s) })
                 }
             }
 
-            showResults && state.searchError != null -> ErrorCard(state.searchError!!, onRetry = vm::search)
+            showResults && search.searchError != null -> ErrorCard(search.searchError!!, onRetry = vm::search)
 
-            showResults && state.results.isNotEmpty() -> LazyColumn(Modifier.fillMaxSize()) {
-                if (state.warnings.isNotEmpty()) {
+            showResults && search.results.isNotEmpty() -> LazyColumn(Modifier.fillMaxSize()) {
+                if (search.warnings.isNotEmpty()) {
                     item(key = "warnings") {
                         Text(
-                            state.warnings.joinToString("\n"),
+                            search.warnings.joinToString("\n"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         )
                     }
                 }
-                items(state.results, key = { it.key }, contentType = { "track" }) { t ->
+                items(search.results, key = { it.key }, contentType = { "track" }) { t ->
+                    val current = t.key == highlight.key
                     TrackRow(
                         track = t,
-                        current = t.key == state.nowPlaying?.id,
-                        playing = state.isPlaying,
+                        current = current,
+                        playing = current && highlight.playing,
                         onClick = { vm.play(t) },
                         onPlayNext = { vm.playNext(t) },
                         onAddToQueue = { vm.addToQueue(t) },
@@ -91,7 +94,7 @@ fun SearchScreen(vm: MainViewModel, browse: BrowseViewModel, onSettings: () -> U
                 }
             }
 
-            showResults && state.searching -> Unit
+            showResults && search.searching -> Unit
 
             showResults -> EmptyState("No songs found", "Try a different search")
 

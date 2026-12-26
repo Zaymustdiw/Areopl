@@ -20,12 +20,15 @@ import com.metrolist.innertubex.pages.artistPage
 import com.metrolist.innertubex.pages.home
 import com.metrolist.innertubex.pages.playlistPage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface Load<out T> {
     data object Loading : Load<Nothing>
@@ -84,11 +87,15 @@ data class CollectionData(
     val artistId: String? = null,
 )
 
-/** Remote (YouTube Music) pages, cached per session so tab/back navigation doesn't refetch. */
+/**
+ * Remote (YouTube Music) pages, kept for the session so tab/back navigation doesn't refetch. Home
+ * and the mood tiles are also saved on disk, so they appear at once on the next launch.
+ */
 class BrowseViewModel(application: Application) : AndroidViewModel(application) {
 
     private val container = getApplication<MusicApp>().container
     private val innerTube = container.innerTube
+    private val cache = BrowseCache(application)
 
     private val _home = MutableStateFlow<Load<List<HomeSection>>>(Load.Loading)
     val home: StateFlow<Load<List<HomeSection>>> = _home.asStateFlow()
@@ -105,45 +112,76 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     private val _moods = MutableStateFlow<List<Mood>>(emptyList())
     val moods: StateFlow<List<Mood>> = _moods.asStateFlow()
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
     private var homeJob: Job? = null
     private var similarJob: Job? = null
+    private var moodsJob: Job? = null
 
     // ---- home -----------------------------------------------------------------------------
 
+    /** Shows the saved Home at once, then fetches a new one if it is old or [force] is set. */
     fun loadHome(force: Boolean = false) {
         if (!force && (_home.value is Load.Ready || homeJob?.isActive == true)) return
         homeJob?.cancel()
         if (_home.value !is Load.Ready) _home.value = Load.Loading
         homeJob = viewModelScope.launch {
+            if (!force) {
+                val saved = withContext(Dispatchers.IO) { cache.readHome() }
+                if (saved != null) {
+                    _home.value = Load.Ready(saved.data)
+                    if (saved.isFresh(HOME_MAX_AGE_MS)) return@launch
+                }
+            }
+            _refreshing.value = true
             try {
                 val page = innerTube.home()
                 val sections = page.sections.mapNotNull { section ->
                     val cards = section.items.mapNotNull { it.toCard() }
                     if (cards.isEmpty()) null else HomeSection(section.title ?: "Suggested for you", cards)
                 }
-                _home.value = if (sections.isEmpty()) Load.Error("Nothing to show yet") else Load.Ready(sections)
+                if (sections.isNotEmpty()) {
+                    _home.value = Load.Ready(sections)
+                    withContext(Dispatchers.IO) { cache.writeHome(sections) }
+                } else if (_home.value !is Load.Ready) {
+                    _home.value = Load.Error("Nothing to show yet")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (_home.value !is Load.Ready) _home.value = Load.Error(e.safeMessage())
+            } finally {
+                if (homeJob === currentCoroutineContext()[Job]) _refreshing.value = false
             }
         }
-        loadSimilarToLastPlayed()
+        loadSimilarToLastPlayed(force)
     }
 
-    /** "More like <last song you played>" from play history. */
-    private fun loadSimilarToLastPlayed() {
-        val last = container.library.history.value.firstOrNull()?.track ?: run {
-            _similar.value = null
-            return
-        }
+    /** "More like <last song you played>" from play history, the saved list first. */
+    private fun loadSimilarToLastPlayed(force: Boolean) {
         similarJob?.cancel()
         similarJob = viewModelScope.launch {
+            container.library.awaitLoaded()
+            val last = container.library.history.value.firstOrNull()?.track
+            if (last == null) {
+                _similar.value = null
+                return@launch
+            }
+            val saved = withContext(Dispatchers.IO) { cache.readSimilar() }
+            if (saved != null) {
+                if (_similar.value == null) _similar.value = saved.data.section
+                if (!force && saved.data.seedKey == last.key && saved.isFresh(HOME_MAX_AGE_MS)) return@launch
+            }
             try {
                 val tracks = container.registry.similarTo(last.ref())
                     .filter { it.key != last.key }
                     .take(15)
-                _similar.value = if (tracks.isEmpty()) null else SimilarSection("More like ${last.title}", tracks)
+                if (tracks.isNotEmpty()) {
+                    val section = SimilarSection("More like ${last.title}", tracks)
+                    _similar.value = section
+                    withContext(Dispatchers.IO) { cache.writeSimilar(last.key, section) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -154,14 +192,22 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Mood and genre tiles for the Search tab. */
     fun loadMoods() {
-        if (_moods.value.isNotEmpty()) return
-        viewModelScope.launch {
+        if (_moods.value.isNotEmpty() || moodsJob?.isActive == true) return
+        moodsJob = viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { cache.readMoods() }
+            if (saved != null) {
+                _moods.value = saved.data
+                if (saved.isFresh(MOODS_MAX_AGE_MS)) return@launch
+            }
             try {
-                val page = innerTube.moodsAndGenres()
-                _moods.value = page.sections.flatMap { it.items }
+                val moods = innerTube.moodsAndGenres().sections.flatMap { it.items }
                     .filterIsInstance<BrowseLink>()
                     .map { Mood(it.title, it.color) }
                     .distinctBy { it.title }
+                if (moods.isNotEmpty()) {
+                    _moods.value = moods
+                    withContext(Dispatchers.IO) { cache.writeMoods(moods) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -268,6 +314,9 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
+        private const val HOME_MAX_AGE_MS = 3 * 60 * 60 * 1000L
+        private const val MOODS_MAX_AGE_MS = 24 * 60 * 60 * 1000L
+
         fun collectionKey(kind: LinkKind, id: String) = "${kind.name}:$id"
     }
 }

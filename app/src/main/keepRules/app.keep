@@ -1,0 +1,6 @@
+# Keep names readable in stack traces; obfuscation buys nothing for this app.
+-dontobfuscate
+
+# Optional classes referenced by Ktor and friends that do not exist on Android.
+-dontwarn org.slf4j.**
+-dontwarn java.lang.management.**

@@ -1,6 +1,8 @@
 package com.example.ytmusicbase.data
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import com.example.ytmusicbase.modules.LocalFilesModule
 import com.example.ytmusicbase.modules.ModuleRegistry
 import com.example.ytmusicbase.modules.ModuleSettings
@@ -21,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -72,15 +76,22 @@ class AppContainer(context: Context) : AutoCloseable {
         youtube = YouTubeModule(innerTube, streams),
     )
 
+    /** Short messages from the player service for the UI to show, e.g. that a song was skipped. */
+    val playbackEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+
     /** Best effort: fetches the player config and compiles the player code ahead of time. */
     fun prewarm() {
         scope.launch {
+            delay(PREWARM_DELAY_MS) // let the first screen draw before competing for the CPU
+            val started = SystemClock.elapsedRealtime()
             try {
                 extractor.prewarm()
+                Log.i(TAG, "Extractor ready in ${SystemClock.elapsedRealtime() - started} ms")
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // Extraction will retry the same work on demand, so a failed prewarm is harmless.
+                Log.w(TAG, "Extractor prewarm failed: ${e::class.simpleName}")
             }
         }
     }
@@ -90,5 +101,10 @@ class AppContainer(context: Context) : AutoCloseable {
         scope.cancel()
         innerTube.close()
         httpClient.close()
+    }
+
+    private companion object {
+        const val TAG = "Areopl"
+        const val PREWARM_DELAY_MS = 800L
     }
 }

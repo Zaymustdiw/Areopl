@@ -67,6 +67,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -89,11 +90,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import com.example.ytmusicbase.modules.Track
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 internal fun PlayerSheet(
-    state: UiState,
+    state: PlayerState,
     now: NowPlaying,
     progress: StateFlow<Progress>,
     onOpenQueue: () -> Unit,
@@ -180,8 +182,9 @@ internal fun PlayerSheet(
             IconButton(onClick = onPrevious, enabled = true) {
                 Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(36.dp))
             }
+            val loading = rememberAfterDelay(state.isBuffering && !state.isPlaying)
             FilledIconButton(onClick = onTogglePlayPause, modifier = Modifier.size(72.dp), shape = CircleShape) {
-                if (state.isBuffering && !state.isPlaying) {
+                if (loading) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(32.dp),
                         strokeWidth = 3.dp,
@@ -232,7 +235,7 @@ internal fun PlayerSheet(
             TextButton(onClick = onOpenQueue) {
                 Icon(Icons.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Queue (${state.queue.size})")
+                Text("Queue (${state.queueSize})")
             }
         }
         Text(
@@ -245,10 +248,10 @@ internal fun PlayerSheet(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        if (state.playbackError != null) {
+        if (state.error != null) {
             Spacer(Modifier.height(12.dp))
             Text(
-                state.playbackError,
+                state.error,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 textAlign = TextAlign.Center,
@@ -260,7 +263,7 @@ internal fun PlayerSheet(
 
 @Composable
 internal fun QueueView(
-    state: UiState,
+    state: QueueState,
     onBack: () -> Unit,
     onPlay: (Int) -> Unit,
     onRemove: (Int) -> Unit,
@@ -302,11 +305,21 @@ internal fun QueueView(
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         Spacer(Modifier.height(8.dp))
+        // Keys follow the song rather than its position, so moving and removing can animate.
+        val keys = remember(state.items) {
+            val seen = HashMap<String, Int>()
+            state.items.map { q ->
+                val copy = (seen[q.key] ?: 0) + 1
+                seen[q.key] = copy
+                "${q.key}#$copy"
+            }
+        }
         LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
-            itemsIndexed(state.queue, key = { i, q -> "$i:${q.key}" }) { i, q ->
-                val current = i == state.queueIndex
+            itemsIndexed(state.items, key = { i, _ -> keys[i] }) { i, q ->
+                val current = i == state.index
                 Row(
                     modifier = Modifier
+                        .animateItem()
                         .fillMaxWidth()
                         .clickable { onPlay(i) }
                         .padding(vertical = 6.dp),
@@ -337,7 +350,7 @@ internal fun QueueView(
                     IconButton(onClick = { onMove(i, i - 1) }, enabled = i > 0) {
                         Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up")
                     }
-                    IconButton(onClick = { onMove(i, i + 1) }, enabled = i < state.queue.lastIndex) {
+                    IconButton(onClick = { onMove(i, i + 1) }, enabled = i < state.items.lastIndex) {
                         Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down")
                     }
                     IconButton(onClick = { onRemove(i) }) {
@@ -357,6 +370,8 @@ internal fun SourceLine(now: NowPlaying) {
             listOfNotNull(now.sourceLabel.ifBlank { null }, now.quality).joinToString(" - "),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
+            minLines = 1,
+            maxLines = 1,
             modifier = Modifier.padding(top = 4.dp),
         )
         if (now.notice != null) {
@@ -372,7 +387,7 @@ internal fun SourceLine(now: NowPlaying) {
 
 @Composable
 internal fun MiniPlayer(
-    state: UiState,
+    state: PlayerState,
     now: NowPlaying,
     progress: StateFlow<Progress>,
     onExpand: () -> Unit,
@@ -393,7 +408,8 @@ internal fun MiniPlayer(
                 modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Artwork(url = now.artworkUrl, modifier = Modifier.size(46.dp), corner = 12.dp)
+                // Loaded at the large size, so the full player already has it when it opens.
+                Artwork(url = now.artworkUrl, modifier = Modifier.size(46.dp), corner = 12.dp, requestPx = 544)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -410,25 +426,27 @@ internal fun MiniPlayer(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (state.isBuffering) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                IconButton(onClick = onTogglePlayPause) {
-                    Icon(
-                        if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (state.isPlaying) "Pause" else "Play",
-                        modifier = Modifier.size(30.dp),
-                    )
+                // The loading ring is drawn around the button, so nothing shifts when it appears.
+                Box(contentAlignment = Alignment.Center) {
+                    if (rememberAfterDelay(state.isBuffering)) {
+                        CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 2.dp)
+                    }
+                    IconButton(onClick = onTogglePlayPause) {
+                        Icon(
+                            if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (state.isPlaying) "Pause" else "Play",
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
                 }
                 IconButton(onClick = onNext, enabled = state.hasNext) {
                     Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
                 }
             }
             MiniProgressLine(progress)
-            if (state.playbackError != null) {
+            if (state.error != null) {
                 Text(
-                    state.playbackError,
+                    state.error,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     maxLines = 2,
@@ -440,13 +458,26 @@ internal fun MiniPlayer(
     }
 }
 
-/** Collects progress itself so only this thin line recomposes while playing. */
+/** True once [value] has stayed true for [delayMs], so a brief wait doesn't flash a spinner. */
+@Composable
+private fun rememberAfterDelay(value: Boolean, delayMs: Long = 400L): Boolean {
+    var elapsed by remember { mutableStateOf(false) }
+    LaunchedEffect(value) {
+        if (value) delay(delayMs)
+        elapsed = value
+    }
+    return value && elapsed
+}
+
+/** The position is only read while drawing, so playback ticks don't recompose anything. */
 @Composable
 private fun MiniProgressLine(progress: StateFlow<Progress>) {
-    val p by progress.collectAsStateWithLifecycle()
-    val fraction = if (p.durationMs > 0) (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
+    val p = progress.collectAsStateWithLifecycle()
     LinearProgressIndicator(
-        progress = { fraction },
+        progress = {
+            val (position, duration) = p.value
+            if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+        },
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)

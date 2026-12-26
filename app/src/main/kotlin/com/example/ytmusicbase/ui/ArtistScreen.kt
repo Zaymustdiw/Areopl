@@ -26,7 +26,7 @@ import com.example.ytmusicbase.MusicApp
 fun ArtistScreen(id: String, name: String, vm: MainViewModel, browse: BrowseViewModel, onBack: () -> Unit) {
     val actions = LocalActions.current
     val artists by browse.artists.collectAsStateWithLifecycle()
-    val state by vm.state.collectAsStateWithLifecycle()
+    val highlight by vm.highlight.collectAsStateWithLifecycle()
     LaunchedEffect(id) { browse.loadArtist(id) }
 
     Column(Modifier.fillMaxSize()) {
@@ -90,10 +90,11 @@ fun ArtistScreen(id: String, name: String, vm: MainViewModel, browse: BrowseView
                         item(key = "t$si") { SectionTitle(section.title) }
                         if (section.songs.isNotEmpty()) {
                             itemsIndexed(section.songs, key = { i, t -> "s$si:$i:${t.key}" }, contentType = { _, _ -> "track" }) { i, t ->
+                                val current = t.key == highlight.key
                                 TrackRow(
                                     track = t,
-                                    current = t.key == state.nowPlaying?.id,
-                                    playing = state.isPlaying,
+                                    current = current,
+                                    playing = current && highlight.playing,
                                     onClick = { vm.playList(section.songs, i) },
                                     onPlayNext = { vm.playNext(t) },
                                     onAddToQueue = { vm.addToQueue(t) },
@@ -131,7 +132,7 @@ fun CollectionScreen(kind: LinkKind, id: String, title: String, vm: MainViewMode
     val container = (LocalContext.current.applicationContext as MusicApp).container
     val actions = LocalActions.current
     val collections by browse.collections.collectAsStateWithLifecycle()
-    val state by vm.state.collectAsStateWithLifecycle()
+    val highlight by vm.highlight.collectAsStateWithLifecycle()
     LaunchedEffect(kind, id) { browse.loadCollection(kind, id) }
 
     Column(Modifier.fillMaxSize()) {
@@ -167,10 +168,11 @@ fun CollectionScreen(kind: LinkKind, id: String, title: String, vm: MainViewMode
                     }
                     if (c.tracks.isEmpty()) item(key = "empty") { EmptyState("No songs", "This list has no playable songs") }
                     itemsIndexed(c.tracks, key = { i, t -> "$i:${t.key}" }, contentType = { _, _ -> "track" }) { i, t ->
+                        val current = t.key == highlight.key
                         TrackRow(
                             track = t,
-                            current = t.key == state.nowPlaying?.id,
-                            playing = state.isPlaying,
+                            current = current,
+                            playing = current && highlight.playing,
                             onClick = { vm.playList(c.tracks, i) },
                             onPlayNext = { vm.playNext(t) },
                             onAddToQueue = { vm.addToQueue(t) },

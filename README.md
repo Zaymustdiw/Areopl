@@ -12,15 +12,18 @@ installs both), and internet access for Gradle, Google Maven, Maven Central and 
 # 1. Point Gradle at your SDK (skip if ANDROID_HOME is set, or you opened the project in Android Studio)
 echo "sdk.dir=$HOME/Android/Sdk" > local.properties      # macOS: $HOME/Library/Android/sdk
 
-# 2. Build the debug APK
-./gradlew assembleDebug                                    # Windows: gradlew.bat assembleDebug
-#    -> app/build/outputs/apk/debug/app-debug.apk
+# 2. Build the optimized APK (what GitHub Actions ships)
+./gradlew assembleRelease                                  # Windows: gradlew.bat assembleRelease
+#    -> app/build/outputs/apk/release/app-release.apk
 
-# 3a. Install on a connected device / running emulator (USB debugging on)
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-# 3b. ...or build and install in one go
-./gradlew installDebug
+# 3. Install on a connected device / running emulator (USB debugging on)
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
+
+The release build is signed with the local debug key, so installing an APK built on another
+machine over an existing install needs the old one uninstalled first.
+
+Use the release build to judge speed: debug builds (`assembleDebug`) are much slower.
 
 The first build is slow: it downloads Gradle 9.9.3, the Android Gradle Plugin and JitPack builds
 `innertubex` and `quackjs` on first request (a JitPack 404/timeout on the very first try is normal;
@@ -33,10 +36,19 @@ just run the command again after a minute). On a slow connection the Gradle down
 |---|---|---|
 | Shared InnerTubeX stack | `data/AppContainer.kt` | One `HttpClient` -> one `InnerTube` -> cipher service (hosted QuackJS) -> `InnerTubeExtractor`. `prewarm()` runs at app start; `close()` closes `InnerTube`, then the client. |
 | Stream cache | `data/StreamRepository.kt` | `extractor.extract(...)` with audio-only hints, cached until shortly before expiry. |
+| Preload and recovery | `playback/NextTrackPreloader.kt`, `playback/PlaybackRecovery.kt` | Extracts the next song ahead of time; retries a failed song once, then skips it (never while offline). |
 | URL resolution | `playback/StreamResolver.kt` | Media3 `ResolvingDataSource` resolver: swaps the placeholder item URI for the signed URL and applies the stream's headers. |
 | Range chunking | `playback/ChunkedRangeDataSource.kt` | Reads in bounded `Range` chunks when InnerTubeX flags the stream `requireBoundedRange`/`useRangeChunks`. |
 | Player + notification | `playback/PlaybackService.kt` | `MediaSessionService` owning ExoPlayer. |
-| UI | `ui/MainScreen.kt`, `ui/MainViewModel.kt` | Search field, results list, mini-player. The ViewModel talks to the service through a `MediaController`. |
+| UI | `ui/AppRoot.kt`, `ui/*Screen.kt`, `ui/MainViewModel.kt` | Home, Search, Library and Stats tabs, mini-player and player sheet. The ViewModel talks to the service through a `MediaController`. |
+
+## Performance notes
+
+- R8 optimizes release builds (keep rules in `app/src/main/keepRules/`), and `app/src/main/baseline-prof.txt` lets the
+  phone compile the app's hot code ahead of time.
+- State is split (`SearchState`, `PlayerState`, `QueueState`, `Highlight`) so a change only redraws what shows it.
+- Home, "More like" and mood tiles are saved in the cache directory and shown immediately on the next launch.
+- Covers are requested at the size they are shown (`data/ArtworkInterceptor.kt`).
 
 ## Behaviors worth knowing
 

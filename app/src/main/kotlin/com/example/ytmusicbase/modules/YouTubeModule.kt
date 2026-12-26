@@ -11,6 +11,8 @@ import io.ktor.client.statement.bodyAsText
 import java.io.IOException
 import java.net.URI
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -37,11 +39,11 @@ class YouTubeModule(
             .map { it.toTrack() }
 
     /** Autocomplete suggestions for a partially typed query. */
-    suspend fun suggest(query: String): List<String> {
+    suspend fun suggest(query: String): List<String> = withContext(Dispatchers.Default) {
         val body = innerTube.getSearchSuggestions(YouTubeClient.WEB_REMIX, query).bodyAsText()
         val out = LinkedHashSet<String>()
         collectSuggestions(JSONObject(body), out)
-        return out.take(8)
+        out.take(8)
     }
 
     private fun collectSuggestions(node: Any?, out: MutableSet<String>) {
