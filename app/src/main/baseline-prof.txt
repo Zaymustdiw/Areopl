@@ -1,0 +1,10 @@
+# Compiled ahead of time on the device: the app itself and the code that runs before a song
+# can start (stream extraction, its JavaScript interpreter and JSON parsing).
+HSPLcom/example/ytmusicbase/**->**(**)**
+Lcom/example/ytmusicbase/**;
+HSPLcom/metrolist/innertubex/**->**(**)**
+Lcom/metrolist/innertubex/**;
+HSPLmeow/nyx/quackjs/**->**(**)**
+Lmeow/nyx/quackjs/**;
+HSPLkotlinx/serialization/json/**->**(**)**
+Lkotlinx/serialization/json/**;

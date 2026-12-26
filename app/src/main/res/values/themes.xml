@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Window theme only; all visible UI is Material 3 default Compose theming. -->
-    <style name="Theme.YTMusicBase" parent="@android:style/Theme.Material.Light.NoActionBar" />
+    <!-- Window theme only; all visible UI is Compose. The background matches the default palette
+         so launching doesn't flash a different colour before the first frame. -->
+    <style name="Theme.YTMusicBase" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+    <color name="window_background">#FCF2F2</color>
 </resources>

@@ -4,6 +4,8 @@ import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.ExtractedStream
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.StreamResolveException
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -20,24 +22,36 @@ class StreamRepository(private val extractor: InnerTubeExtractor) {
     private class Entry(val stream: ExtractedStream, val validUntilMs: Long)
 
     private val cache = LinkedHashMap<String, Entry>()
-    private val extractMutex = Mutex()
+
+    // One lock per song: a second request for the same song waits for the first, while preloading
+    // the next song never holds up the one that was just tapped.
+    private val locks = ConcurrentHashMap<String, Mutex>()
 
     suspend fun get(videoId: String): ExtractedStream {
         cached(videoId)?.let { return it }
-        return extractMutex.withLock {
-            cached(videoId)?.let { return@withLock it }
-            val stream = extractor.extract(
+        return locks.getOrPut(videoId) { Mutex() }.withLock {
+            cached(videoId) ?: extract(videoId)
+        }
+    }
+
+    private suspend fun extract(videoId: String): ExtractedStream {
+        val stream = try {
+            extractor.extract(
                 videoId = videoId,
                 hints = HINTS,
                 audioQuality = AudioQuality.HIGH,
-            ) ?: throw StreamUnavailableException()
-            val now = System.currentTimeMillis()
-            synchronized(cache) {
-                cache[videoId] = Entry(stream, validUntil(stream, now))
-                while (cache.size > MAX_ENTRIES) cache.remove(cache.keys.first())
-            }
-            stream
+            )
+        } catch (e: StreamResolveException) {
+            if (e.reason == StreamResolveException.Reason.NETWORK) throw e
+            // YouTube answered and said no, so asking again straight away is pointless.
+            throw StreamUnavailableException(e.message.orEmpty().scrubUrls())
+        } ?: throw StreamUnavailableException()
+        val now = System.currentTimeMillis()
+        synchronized(cache) {
+            cache[videoId] = Entry(stream, validUntil(stream, now))
+            while (cache.size > MAX_ENTRIES) cache.remove(cache.keys.first())
         }
+        return stream
     }
 
     /** Drops a cached stream, e.g. after a playback error such as an expired URL (HTTP 403). */
@@ -56,7 +70,7 @@ class StreamRepository(private val extractor: InnerTubeExtractor) {
     }
 
     private companion object {
-        const val MAX_ENTRIES = 4
+        const val MAX_ENTRIES = 16
         const val DEFAULT_TTL_MS = 10 * 60 * 1000L
         const val MAX_TTL_MS = 60 * 60 * 1000L
         const val EXPIRY_MARGIN_MS = 60 * 1000L

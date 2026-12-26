@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -36,7 +37,7 @@ fun HomeScreen(
     val similar by browse.similar.collectAsStateWithLifecycle()
     val history by container.library.history.collectAsStateWithLifecycle()
     val playlists by container.library.playlists.collectAsStateWithLifecycle()
-    val state by vm.state.collectAsStateWithLifecycle()
+    val refreshing by browse.refreshing.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { browse.loadHome() }
 
@@ -94,7 +95,11 @@ fun HomeScreen(
                     ErrorCard("Couldn't load suggestions - ${h.message}", onRetry = { browse.loadHome(force = true) })
                 }
             }
-            is Load.Ready -> items(h.data) { section ->
+            is Load.Ready -> itemsIndexed(
+                h.data,
+                key = { i, section -> "shelf:$i:${section.title}" },
+                contentType = { _, _ -> "shelf" },
+            ) { _, section ->
               Column {
                 SectionTitle(section.title)
                 LazyRow(
@@ -126,11 +131,12 @@ fun HomeScreen(
             item(key = "refresh") {
                 TextButton(
                     onClick = { browse.loadHome(force = true) },
+                    enabled = !refreshing,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("Refresh suggestions")
+                    Text(if (refreshing) "Refreshing..." else "Refresh suggestions")
                 }
             }
         }

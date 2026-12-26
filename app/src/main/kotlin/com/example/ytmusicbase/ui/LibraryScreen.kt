@@ -39,7 +39,7 @@ fun LibraryScreen(
     val actions = LocalActions.current
     val playlists by library.playlists.collectAsStateWithLifecycle()
     val history by library.history.collectAsStateWithLifecycle()
-    val state by vm.state.collectAsStateWithLifecycle()
+    val highlight by vm.highlight.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf(LibraryFilter.All) }
     var creating by remember { mutableStateOf(false) }
 
@@ -133,10 +133,11 @@ fun LibraryScreen(
             }
             val shown = if (filter == LibraryFilter.History) history else history.take(10)
             items(shown, key = { "h:" + it.track.key }, contentType = { "track" }) { h ->
+                val current = h.track.key == highlight.key
                 TrackRow(
                     track = h.track,
-                    current = h.track.key == state.nowPlaying?.id,
-                    playing = state.isPlaying,
+                    current = current,
+                    playing = current && highlight.playing,
                     onClick = { vm.playList(shown.map { it.track }, shown.indexOf(h)) },
                     onPlayNext = { vm.playNext(h.track) },
                     onAddToQueue = { vm.addToQueue(h.track) },
@@ -210,7 +211,7 @@ fun LocalPlaylistScreen(id: String, vm: MainViewModel, onBack: () -> Unit) {
     val container = (LocalContext.current.applicationContext as MusicApp).container
     val library = container.library
     val playlists by library.playlists.collectAsStateWithLifecycle()
-    val state by vm.state.collectAsStateWithLifecycle()
+    val highlight by vm.highlight.collectAsStateWithLifecycle()
     val playlist = playlists.firstOrNull { it.id == id }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -244,11 +245,12 @@ fun LocalPlaylistScreen(id: String, vm: MainViewModel, onBack: () -> Unit) {
                     EmptyState("Empty playlist", "Use \"Add to playlist\" on any song")
                 }
             }
-            itemsIndexed(playlist.tracks, key = { i, t -> "$i:${t.key}" }) { index, t ->
+            itemsIndexed(playlist.tracks, key = { i, t -> "$i:${t.key}" }, contentType = { _, _ -> "track" }) { index, t ->
+                val current = t.key == highlight.key
                 TrackRow(
                     track = t,
-                    current = t.key == state.nowPlaying?.id,
-                    playing = state.isPlaying,
+                    current = current,
+                    playing = current && highlight.playing,
                     onClick = { vm.playList(playlist.tracks, index) },
                     onPlayNext = { vm.playNext(t) },
                     onAddToQueue = { vm.addToQueue(t) },

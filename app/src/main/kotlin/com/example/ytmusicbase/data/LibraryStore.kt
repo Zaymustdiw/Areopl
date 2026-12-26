@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import com.example.ytmusicbase.modules.Track
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -34,28 +35,49 @@ data class HistoryEntry(
 
 /**
  * User playlists and play history, stored as small JSON files in app-private storage.
- * Writes are debounced and happen off the main thread.
+ * Reads and writes happen off the main thread; writes are debounced.
  */
 class LibraryStore(context: Context, scope: CoroutineScope) {
 
     private val playlistFile = File(context.filesDir, "playlists.json")
     private val historyFile = File(context.filesDir, "history.json")
 
-    private val _playlists = MutableStateFlow(loadPlaylists())
+    private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
     val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
 
-    private val _history = MutableStateFlow(loadHistory())
+    private val _history = MutableStateFlow<List<HistoryEntry>>(emptyList())
     val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
 
     private val saveSignal = Channel<Unit>(Channel.CONFLATED)
+    private val loaded = CompletableDeferred<Unit>()
 
     init {
+        // One coroutine reads the files and then writes them, so nothing is written before it has
+        // been read. Anything added in the meantime is merged into what was on disk.
         scope.launch(Dispatchers.IO) {
+            val storedPlaylists = loadPlaylists()
+            val storedHistory = loadHistory()
+            _playlists.update { added -> storedPlaylists + added.filter { a -> storedPlaylists.none { it.id == a.id } } }
+            _history.update { recent -> merge(storedHistory, recent) }
+            loaded.complete(Unit)
             for (signal in saveSignal) {
                 delay(400)
                 writeAll()
             }
         }
+    }
+
+    /** Suspends until the files on disk have been read. */
+    suspend fun awaitLoaded() {
+        loaded.await()
+    }
+
+    private fun merge(stored: List<HistoryEntry>, recent: List<HistoryEntry>): List<HistoryEntry> {
+        if (recent.isEmpty()) return stored
+        val before = stored.associateBy { it.track.key }
+        val updated = recent.map { r -> before[r.track.key]?.let { r.copy(plays = r.plays + it.plays) } ?: r }
+        val keys = updated.mapTo(HashSet()) { it.track.key }
+        return updated + stored.filter { it.track.key !in keys }
     }
 
     // ---- playlists ------------------------------------------------------------------------
@@ -206,7 +228,7 @@ class LibraryStore(context: Context, scope: CoroutineScope) {
     }
 }
 
-private fun Track.toJson(): JSONObject = JSONObject()
+internal fun Track.toJson(): JSONObject = JSONObject()
     .put("s", sourceId).put("sn", sourceName).put("i", id).put("t", title).put("a", artist)
     .put("d", durationMs)
     .put("art", artworkUrl ?: JSONObject.NULL)
@@ -214,7 +236,7 @@ private fun Track.toJson(): JSONObject = JSONObject()
     .put("m", mimeHint ?: JSONObject.NULL)
     .put("ai", artistId ?: JSONObject.NULL)
 
-private fun trackFromJson(o: JSONObject): Track? {
+internal fun trackFromJson(o: JSONObject): Track? {
     val id = o.optString("i")
     val source = o.optString("s")
     if (id.isEmpty() || source.isEmpty()) return null

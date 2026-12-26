@@ -39,13 +39,13 @@ class SubsonicModule(
 
     private val probeCache = ConcurrentHashMap<String, Long>()
 
-    override suspend fun searchTracks(query: String): List<Track> {
+    override suspend fun searchTracks(query: String): List<Track> = withContext(Dispatchers.Default) {
         val c = requireConfig()
         val root = call(
             c, "search3",
             mapOf("query" to query, "songCount" to "40", "artistCount" to "0", "albumCount" to "0"),
         )
-        val songs = root.optJSONObject("searchResult3")?.optJSONArray("song") ?: return emptyList()
+        val songs = root.optJSONObject("searchResult3")?.optJSONArray("song") ?: return@withContext emptyList<Track>()
         val out = ArrayList<Track>()
         for (i in 0 until songs.length()) {
             val s = songs.optJSONObject(i) ?: continue
@@ -65,7 +65,7 @@ class SubsonicModule(
                 mimeHint = mimeForSuffix(suffix),
             )
         }
-        return out
+        out
     }
 
     override suspend fun resolveStream(trackId: String): ResolvedStream {

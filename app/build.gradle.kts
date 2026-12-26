@@ -19,7 +19,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 code and resource optimization. Unoptimized (debug) builds are far slower and
+            // carry every Material icon. Keep rules live in src/main/keepRules.
+            optimization {
+                enable = true
+            }
+            // Signed with the debug key so CI can produce an installable APK without secrets.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -60,4 +66,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+
+    // Installs the baseline profile (src/main/baseline-prof.txt) on sideloaded APKs.
+    implementation(libs.androidx.profileinstaller)
 }

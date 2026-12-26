@@ -35,7 +35,7 @@ fun StatsScreen(vm: MainViewModel, onSettings: () -> Unit) {
     val container = (LocalContext.current.applicationContext as MusicApp).container
     val actions = LocalActions.current
     val history by container.library.history.collectAsStateWithLifecycle()
-    val state by vm.state.collectAsStateWithLifecycle()
+    val highlight by vm.highlight.collectAsStateWithLifecycle()
 
     val topSongs = remember(history) {
         history.sortedWith(compareByDescending<HistoryEntry> { it.plays }.thenByDescending { it.lastPlayed }).take(10)
@@ -48,8 +48,8 @@ fun StatsScreen(vm: MainViewModel, onSettings: () -> Unit) {
             }
             .sortedByDescending { it.plays }
     }
-    val totalPlays = history.sumOf { it.plays }
-    val totalMs = history.sumOf { it.plays * it.track.durationMs }
+    val totalPlays = remember(history) { history.sumOf { it.plays } }
+    val totalMs = remember(history) { history.sumOf { it.plays * it.track.durationMs } }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item(key = "header") { ScreenHeader("Stats", onSettings) }
@@ -118,10 +118,11 @@ fun StatsScreen(vm: MainViewModel, onSettings: () -> Unit) {
             }
         }
         itemsIndexed(topSongs, key = { _, h -> "s:" + h.track.key }, contentType = { _, _ -> "track" }) { i, h ->
+            val current = h.track.key == highlight.key
             TrackRow(
                 track = h.track,
-                current = h.track.key == state.nowPlaying?.id,
-                playing = state.isPlaying,
+                current = current,
+                playing = current && highlight.playing,
                 onClick = { vm.playList(topSongs.map { it.track }, i) },
                 onPlayNext = { vm.playNext(h.track) },
                 onAddToQueue = { vm.addToQueue(h.track) },
